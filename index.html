@@ -116,17 +116,6 @@
             white-space: nowrap;
         }
 
-        .sync-status {
-            font-size: 10px;
-            font-weight: 700;
-            padding: 2px 8px;
-            border-radius: 9999px;
-            background-color: rgba(35, 165, 90, 0.18);
-            color: #57d68d;
-            border: 1px solid rgba(35, 165, 90, 0.45);
-            white-space: nowrap;
-        }
-
         .header-actions {
             display: flex;
             align-items: center;
@@ -684,8 +673,7 @@
         <div class="header-inner">
             <div class="title-wrap">
                 <h1 class="app-title"><span class="title-grad">Tier表</span>メーカー</h1>
-                <span class="badge-discord">Discord Activity</span>
-                <span id="sync-status" class="sync-status">同期待機中</span>
+                <span class="badge-discord">Discord埋め込み対応</span>
             </div>
             <div class="header-actions">
                 <button id="btn-reset" class="btn btn-secondary">リセット</button>
@@ -866,17 +854,6 @@
 
         const clientId = `client-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-        function resolveRoomId() {
-            const params = new URLSearchParams(window.location.search);
-            return (
-                params.get('instance_id') ||
-                params.get('channel_id') ||
-                params.get('room') ||
-                'default-tier-room'
-            );
-        }
-        const roomId = resolveRoomId();
-
         const state = {
             tiers: [
                 { id: 'tier-s', label: 'S', color: '#ff7f7f' },
@@ -913,131 +890,47 @@
             toastTimer = setTimeout(() => toast.classList.add('hidden'), 2400);
         }
 
-        function setSyncStatus(text, isOnline = true) {
-            const el = document.getElementById('sync-status');
-            if (!el) return;
-            el.textContent = text;
-            el.style.backgroundColor = isOnline ? 'rgba(35, 165, 90, 0.18)' : 'rgba(148, 155, 164, 0.18)';
-            el.style.color = isOnline ? '#57d68d' : '#b5bac1';
-            el.style.borderColor = isOnline ? 'rgba(35, 165, 90, 0.45)' : 'rgba(148, 155, 164, 0.35)';
-        }
+        // === pointerup 確定時に呼ぶ同期フック ===
+        const tabChannel = ('BroadcastChannel' in window)
+            ? new BroadcastChannel('tier-maker-pointerup-sync')
+            : null;
 
-        // === 共有対象の状態を抽出・適用 ===
         function exportSharedState() {
             return {
-                tiers: state.tiers.map(t => ({ ...t })),
-                items: state.items.map(i => ({ ...i })),
-                autoGradient: Boolean(state.autoGradient),
+                tiers: state.tiers,
+                items: state.items,
+                autoGradient: state.autoGradient,
                 itemWidth: state.itemWidth,
                 itemHeight: state.itemHeight,
                 revision: state.revision,
             };
         }
 
-        function updateItemSizeVars() {
-            document.documentElement.style.setProperty('--item-w', `${state.itemWidth}px`);
-            document.documentElement.style.setProperty('--item-h', `${state.itemHeight}px`);
-        }
-
-        function syncSizeInputsFromState() {
-            document.getElementById('input-item-w').value = state.itemWidth;
-            document.getElementById('input-item-h').value = state.itemHeight;
-            updateItemSizeVars();
-        }
-
-        function applyRemoteState(remoteState) {
-            if (!remoteState || typeof remoteState !== 'object') return;
-            if (typeof remoteState.revision === 'number' && remoteState.revision <= state.revision) {
-                return;
-            }
-            if (Array.isArray(remoteState.tiers)) {
-                state.tiers = remoteState.tiers.map(t => ({
-                    id: String(t.id),
-                    label: String(t.label ?? ''),
-                    color: String(t.color ?? '#9ca3af'),
-                }));
-            }
-            if (Array.isArray(remoteState.items)) {
-                state.items = remoteState.items.map(i => ({
-                    id: String(i.id),
-                    type: i.type === 'image' ? 'image' : 'text',
-                    content: String(i.content ?? ''),
-                    tierId: String(i.tierId ?? 'pool'),
-                }));
-            }
-            if (typeof remoteState.autoGradient === 'boolean') {
-                state.autoGradient = remoteState.autoGradient;
-            }
-            if (typeof remoteState.itemWidth === 'number') {
-                state.itemWidth = Math.min(240, Math.max(32, remoteState.itemWidth));
-            }
-            if (typeof remoteState.itemHeight === 'number') {
-                state.itemHeight = Math.min(240, Math.max(32, remoteState.itemHeight));
-            }
-            if (typeof remoteState.revision === 'number') {
-                state.revision = remoteState.revision;
-            }
-
-            // 削除されたアイテムが選択中だった場合は解除
-            if (state.selectedItemId && !state.items.some(i => i.id === state.selectedItemId)) {
-                state.selectedItemId = null;
-            }
-
-            syncSizeInputsFromState();
-            render();
-        }
-
-        // === リアルタイム同期アダプタ（同一ブラウザ別タブ + 外部WebSocket/DB接続口） ===
-        const syncAdapter = {
-            channel: null,
-            socket: null,
-            onRemoteUpdate(payload) {
-                if (!payload || payload.senderId === clientId) return;
-                if (payload.roomId && payload.roomId !== roomId) return;
-                if (payload.type === 'state_update' && payload.state) {
-                    applyRemoteState(payload.state);
-                    setSyncStatus(`同期済 (${roomId})`, true);
-                } else if (payload.type === 'request_state') {
-                    this.broadcastState(true);
-                }
-            },
-            broadcastState(isResponse = false) {
-                const message = {
-                    type: isResponse ? 'state_update' : 'state_update',
-                    roomId,
-                    senderId: clientId,
-                    state: exportSharedState(),
-                };
-                if (this.channel) {
-                    this.channel.postMessage(message);
-                }
-                // 別端末・Discord Activityの複数メンバー間で同期したい場合は、
-                // ここにWebSocket送信やFirebase/Supabase等の書き込み処理を接続してください。
-                // 例:
-                // if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-                //     this.socket.send(JSON.stringify(message));
-                // }
-            },
-            init() {
-                if ('BroadcastChannel' in window) {
-                    this.channel = new BroadcastChannel(`tier-sync-${roomId}`);
-                    this.channel.onmessage = (event) => this.onRemoteUpdate(event.data);
-                    this.channel.postMessage({
-                        type: 'request_state',
-                        roomId,
-                        senderId: clientId,
-                    });
-                    setSyncStatus(`ローカル同期 (${roomId})`, true);
-                } else {
-                    setSyncStatus('単独表示モード', false);
-                }
-            },
-        };
-
-        function commitStateChange() {
+        function commitOnPointerUp() {
             state.revision += 1;
-            render();
-            syncAdapter.broadcastState(false);
+            const snapshot = exportSharedState();
+            if (tabChannel) {
+                tabChannel.postMessage({ senderId: clientId, state: snapshot });
+            }
+            // 別端末・Discord Activity間で同期する場合は、ここにWebSocketやDBの送信処理を接続します。
+        }
+
+        if (tabChannel) {
+            tabChannel.onmessage = (event) => {
+                const msg = event.data;
+                if (!msg || msg.senderId === clientId || !msg.state) return;
+                if (typeof msg.state.revision === 'number' && msg.state.revision <= state.revision) return;
+                if (Array.isArray(msg.state.tiers)) state.tiers = msg.state.tiers;
+                if (Array.isArray(msg.state.items)) state.items = msg.state.items;
+                if (typeof msg.state.autoGradient === 'boolean') state.autoGradient = msg.state.autoGradient;
+                if (typeof msg.state.itemWidth === 'number') state.itemWidth = msg.state.itemWidth;
+                if (typeof msg.state.itemHeight === 'number') state.itemHeight = msg.state.itemHeight;
+                if (typeof msg.state.revision === 'number') state.revision = msg.state.revision;
+                document.getElementById('input-item-w').value = state.itemWidth;
+                document.getElementById('input-item-h').value = state.itemHeight;
+                updateItemSizeVars();
+                render();
+            };
         }
 
         function hslToHex(h, s, l) {
@@ -1195,7 +1088,7 @@
                 state.items = state.items.filter(i => i.id !== item.id);
                 if (state.selectedItemId === item.id) state.selectedItemId = null;
                 showToast('アイテムを削除しました');
-                commitStateChange();
+                render();
             });
             el.appendChild(delBtn);
 
@@ -1218,7 +1111,7 @@
             state.tiers = state.tiers.filter(t => t.id !== tierId);
             applyAutoGradient();
             showToast('段を削除しました（中身は未分類へ移動）');
-            commitStateChange();
+            render();
         }
 
         function onTierHandlePointerDown(e, fromIndex, rowEl) {
@@ -1269,35 +1162,34 @@
                 }
             };
 
-            const handleUp = () => {
+            const handlePointerUp = () => {
                 window.removeEventListener('pointermove', handleMove);
-                window.removeEventListener('pointerup', handleUp);
-                window.removeEventListener('pointercancel', handleUp);
+                window.removeEventListener('pointerup', handlePointerUp);
+                window.removeEventListener('pointercancel', handlePointerUp);
                 document.querySelectorAll('.tier-row').forEach(r => r.classList.remove('tier-drop-before', 'tier-drop-after'));
                 if (tierDrag.ghostEl) tierDrag.ghostEl.remove();
                 rowEl.style.opacity = '1';
 
                 let toIndex = tierDrag.targetIndex + (tierDrag.insertAfter ? 1 : 0);
                 if (tierDrag.fromIndex < toIndex) toIndex--;
-                let changed = false;
+                let reordered = false;
                 if (toIndex !== tierDrag.fromIndex && toIndex >= 0 && toIndex < state.tiers.length) {
                     const [movedTier] = state.tiers.splice(tierDrag.fromIndex, 1);
                     state.tiers.splice(toIndex, 0, movedTier);
                     applyAutoGradient();
                     showToast('段の順番を入れ替えました');
-                    changed = true;
+                    reordered = true;
                 }
                 tierDrag.active = false;
-                if (changed) {
-                    commitStateChange();
-                } else {
-                    render();
+                render();
+                if (reordered) {
+                    commitOnPointerUp();
                 }
             };
 
             window.addEventListener('pointermove', handleMove, { passive: true });
-            window.addEventListener('pointerup', handleUp);
-            window.addEventListener('pointercancel', handleUp);
+            window.addEventListener('pointerup', handlePointerUp);
+            window.addEventListener('pointercancel', handlePointerUp);
         }
 
         function onItemPointerDown(e, itemId, el) {
@@ -1334,10 +1226,10 @@
                 }
             };
 
-            const handleUp = (upEvent) => {
+            const handlePointerUp = (upEvent) => {
                 window.removeEventListener('pointermove', handleMove);
-                window.removeEventListener('pointerup', handleUp);
-                window.removeEventListener('pointercancel', handleUp);
+                window.removeEventListener('pointerup', handlePointerUp);
+                window.removeEventListener('pointercancel', handlePointerUp);
                 clearDropHighlights();
                 if (itemDrag.ghostEl) {
                     itemDrag.ghostEl.remove();
@@ -1346,8 +1238,12 @@
                 el.style.opacity = '1';
                 if (itemDrag.moved) {
                     const targetZone = findDropZoneAt(upEvent.clientX, upEvent.clientY);
-                    if (targetZone) moveItemToTier(itemId, targetZone.dataset.tierId);
-                    else render();
+                    if (targetZone) {
+                        moveItemToTier(itemId, targetZone.dataset.tierId);
+                        commitOnPointerUp();
+                    } else {
+                        render();
+                    }
                 } else {
                     state.selectedItemId = state.selectedItemId === itemId ? null : itemId;
                     render();
@@ -1358,8 +1254,8 @@
             };
 
             window.addEventListener('pointermove', handleMove, { passive: true });
-            window.addEventListener('pointerup', handleUp);
-            window.addEventListener('pointercancel', handleUp);
+            window.addEventListener('pointerup', handlePointerUp);
+            window.addEventListener('pointercancel', handlePointerUp);
         }
 
         function findDropZoneAt(x, y) {
@@ -1375,7 +1271,7 @@
             const item = state.items.find(i => i.id === itemId);
             if (item) item.tierId = targetTierId;
             state.selectedItemId = null;
-            commitStateChange();
+            render();
         }
 
         function openTierEditModal(tierId) {
@@ -1417,7 +1313,7 @@
                 applyAutoGradient(true);
                 showToast('自動グラデーションをONにしました');
             }
-            commitStateChange();
+            render();
         });
 
         const inputItemW = document.getElementById('input-item-w');
@@ -1428,6 +1324,11 @@
             const num = parseInt(val, 10);
             if (isNaN(num)) return 80;
             return Math.min(240, Math.max(32, num));
+        }
+
+        function updateItemSizeVars() {
+            document.documentElement.style.setProperty('--item-w', `${state.itemWidth}px`);
+            document.documentElement.style.setProperty('--item-h', `${state.itemHeight}px`);
         }
 
         inputItemW.addEventListener('input', (e) => {
@@ -1443,7 +1344,6 @@
             e.target.value = val;
             if (toggleSquareLock.checked) { state.itemHeight = val; inputItemH.value = val; }
             updateItemSizeVars();
-            commitStateChange();
         });
         inputItemH.addEventListener('input', (e) => {
             const val = parseInt(e.target.value, 10);
@@ -1458,21 +1358,19 @@
             e.target.value = val;
             if (toggleSquareLock.checked) { state.itemWidth = val; inputItemW.value = val; }
             updateItemSizeVars();
-            commitStateChange();
         });
         toggleSquareLock.addEventListener('change', () => {
             if (toggleSquareLock.checked) {
                 state.itemHeight = state.itemWidth;
                 inputItemH.value = state.itemWidth;
                 updateItemSizeVars();
-                commitStateChange();
             }
         });
 
         document.getElementById('btn-apply-gradient').addEventListener('click', () => {
             applyAutoGradient(true);
             showToast('色をグラデーションに整えました');
-            commitStateChange();
+            render();
         });
 
         document.getElementById('item-pool').addEventListener('click', () => {
@@ -1491,7 +1389,7 @@
             state.items.push({ id: uid('item'), type: 'text', content: text, tierId: 'pool' });
             input.value = '';
             showToast(`「${text}」を追加しました`);
-            commitStateChange();
+            render();
         }
         document.getElementById('btn-add-text').addEventListener('click', addTextItem);
         document.getElementById('input-item-text').addEventListener('keydown', (e) => {
@@ -1508,10 +1406,8 @@
                 reader.onload = (event) => {
                     state.items.push({ id: uid('img'), type: 'image', content: event.target.result, tierId: 'pool' });
                     loadedCount++;
-                    if (loadedCount === files.length) {
-                        showToast(`${loadedCount}枚の画像を追加しました`);
-                        commitStateChange();
-                    }
+                    if (loadedCount === files.length) showToast(`${loadedCount}枚の画像を追加しました`);
+                    render();
                 };
                 reader.readAsDataURL(file);
             });
@@ -1523,7 +1419,7 @@
             state.tiers.push({ id: uid('tier'), label: 'NEW', color: randomColor });
             applyAutoGradient();
             showToast('新しい段を追加しました');
-            commitStateChange();
+            render();
         });
 
         document.getElementById('btn-close-tier-modal').addEventListener('click', closeTierEditModal);
@@ -1533,7 +1429,7 @@
             tier.label = document.getElementById('edit-tier-label').value.trim() || '?';
             tier.color = document.getElementById('edit-tier-color').value;
             closeTierEditModal();
-            commitStateChange();
+            render();
         });
 
         document.getElementById('btn-reset').addEventListener('click', () => {
@@ -1547,14 +1443,14 @@
             state.selectedItemId = null;
             document.getElementById('modal-reset').classList.add('hidden');
             showToast('すべてのアイテムを未分類に戻しました');
-            commitStateChange();
+            render();
         });
         document.getElementById('btn-reset-all').addEventListener('click', () => {
             state.items = [];
             state.selectedItemId = null;
             document.getElementById('modal-reset').classList.add('hidden');
             showToast('すべてのアイテムを削除しました');
-            commitStateChange();
+            render();
         });
 
         // === 外部ライブラリ不要（Discord CSP完全対応）のネイティブCanvas PNG生成 ===
@@ -1742,9 +1638,7 @@
             document.getElementById('modal-image-preview').classList.add('hidden');
         });
 
-        syncSizeInputsFromState();
         render();
-        syncAdapter.init();
     </script>
 </body>
 </html>
