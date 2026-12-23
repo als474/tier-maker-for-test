@@ -514,12 +514,14 @@
         .pool-inputs {
             display: flex;
             flex-wrap: wrap;
+            align-items: center;
+            justify-content: flex-end;
             gap: 8px;
             margin-bottom: 10px;
         }
         .pool-text-group {
             display: flex;
-            flex: 1;
+            flex: 0 1 320px;
             min-width: 200px;
             gap: 8px;
         }
@@ -852,8 +854,6 @@
             '#7fffff', '#7fbfff', '#7f7fff', '#bf7fff', '#ff7fff', '#9ca3af',
         ];
 
-        const clientId = `client-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
         const state = {
             tiers: [
                 { id: 'tier-s', label: 'S', color: '#ff7f7f' },
@@ -873,7 +873,6 @@
             itemWidth: 80,
             itemHeight: 80,
             editingTierId: null,
-            revision: 0,
         };
 
         let itemDrag = { active: false, itemId: null, startX: 0, startY: 0, ghostEl: null, moved: false };
@@ -888,49 +887,6 @@
             toast.classList.remove('hidden');
             clearTimeout(toastTimer);
             toastTimer = setTimeout(() => toast.classList.add('hidden'), 2400);
-        }
-
-        // === pointerup 確定時に呼ぶ同期フック ===
-        const tabChannel = ('BroadcastChannel' in window)
-            ? new BroadcastChannel('tier-maker-pointerup-sync')
-            : null;
-
-        function exportSharedState() {
-            return {
-                tiers: state.tiers,
-                items: state.items,
-                autoGradient: state.autoGradient,
-                itemWidth: state.itemWidth,
-                itemHeight: state.itemHeight,
-                revision: state.revision,
-            };
-        }
-
-        function commitOnPointerUp() {
-            state.revision += 1;
-            const snapshot = exportSharedState();
-            if (tabChannel) {
-                tabChannel.postMessage({ senderId: clientId, state: snapshot });
-            }
-            // 別端末・Discord Activity間で同期する場合は、ここにWebSocketやDBの送信処理を接続します。
-        }
-
-        if (tabChannel) {
-            tabChannel.onmessage = (event) => {
-                const msg = event.data;
-                if (!msg || msg.senderId === clientId || !msg.state) return;
-                if (typeof msg.state.revision === 'number' && msg.state.revision <= state.revision) return;
-                if (Array.isArray(msg.state.tiers)) state.tiers = msg.state.tiers;
-                if (Array.isArray(msg.state.items)) state.items = msg.state.items;
-                if (typeof msg.state.autoGradient === 'boolean') state.autoGradient = msg.state.autoGradient;
-                if (typeof msg.state.itemWidth === 'number') state.itemWidth = msg.state.itemWidth;
-                if (typeof msg.state.itemHeight === 'number') state.itemHeight = msg.state.itemHeight;
-                if (typeof msg.state.revision === 'number') state.revision = msg.state.revision;
-                document.getElementById('input-item-w').value = state.itemWidth;
-                document.getElementById('input-item-h').value = state.itemHeight;
-                updateItemSizeVars();
-                render();
-            };
         }
 
         function hslToHex(h, s, l) {
@@ -1162,34 +1118,29 @@
                 }
             };
 
-            const handlePointerUp = () => {
+            const handleUp = () => {
                 window.removeEventListener('pointermove', handleMove);
-                window.removeEventListener('pointerup', handlePointerUp);
-                window.removeEventListener('pointercancel', handlePointerUp);
+                window.removeEventListener('pointerup', handleUp);
+                window.removeEventListener('pointercancel', handleUp);
                 document.querySelectorAll('.tier-row').forEach(r => r.classList.remove('tier-drop-before', 'tier-drop-after'));
                 if (tierDrag.ghostEl) tierDrag.ghostEl.remove();
                 rowEl.style.opacity = '1';
 
                 let toIndex = tierDrag.targetIndex + (tierDrag.insertAfter ? 1 : 0);
                 if (tierDrag.fromIndex < toIndex) toIndex--;
-                let reordered = false;
                 if (toIndex !== tierDrag.fromIndex && toIndex >= 0 && toIndex < state.tiers.length) {
                     const [movedTier] = state.tiers.splice(tierDrag.fromIndex, 1);
                     state.tiers.splice(toIndex, 0, movedTier);
                     applyAutoGradient();
                     showToast('段の順番を入れ替えました');
-                    reordered = true;
                 }
                 tierDrag.active = false;
                 render();
-                if (reordered) {
-                    commitOnPointerUp();
-                }
             };
 
             window.addEventListener('pointermove', handleMove, { passive: true });
-            window.addEventListener('pointerup', handlePointerUp);
-            window.addEventListener('pointercancel', handlePointerUp);
+            window.addEventListener('pointerup', handleUp);
+            window.addEventListener('pointercancel', handleUp);
         }
 
         function onItemPointerDown(e, itemId, el) {
@@ -1226,10 +1177,10 @@
                 }
             };
 
-            const handlePointerUp = (upEvent) => {
+            const handleUp = (upEvent) => {
                 window.removeEventListener('pointermove', handleMove);
-                window.removeEventListener('pointerup', handlePointerUp);
-                window.removeEventListener('pointercancel', handlePointerUp);
+                window.removeEventListener('pointerup', handleUp);
+                window.removeEventListener('pointercancel', handleUp);
                 clearDropHighlights();
                 if (itemDrag.ghostEl) {
                     itemDrag.ghostEl.remove();
@@ -1238,12 +1189,8 @@
                 el.style.opacity = '1';
                 if (itemDrag.moved) {
                     const targetZone = findDropZoneAt(upEvent.clientX, upEvent.clientY);
-                    if (targetZone) {
-                        moveItemToTier(itemId, targetZone.dataset.tierId);
-                        commitOnPointerUp();
-                    } else {
-                        render();
-                    }
+                    if (targetZone) moveItemToTier(itemId, targetZone.dataset.tierId);
+                    else render();
                 } else {
                     state.selectedItemId = state.selectedItemId === itemId ? null : itemId;
                     render();
@@ -1254,8 +1201,8 @@
             };
 
             window.addEventListener('pointermove', handleMove, { passive: true });
-            window.addEventListener('pointerup', handlePointerUp);
-            window.addEventListener('pointercancel', handlePointerUp);
+            window.addEventListener('pointerup', handleUp);
+            window.addEventListener('pointercancel', handleUp);
         }
 
         function findDropZoneAt(x, y) {
